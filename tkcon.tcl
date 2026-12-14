@@ -1,4 +1,5 @@
 #!/usr/bin/env wish
+# -*- mode: tcl; tcl-indent-level: 4 -*-
 
 # @@ Meta Begin
 # Application tkcon 2.8
@@ -160,6 +161,8 @@ proc ::tkcon::Init {args} {
 	slaveexit	close
 	subhistory	1
 	tabspace	8
+	lmargin2space   8
+	wrap            word
 	gc-delay	60000
 	gets		{congets}
 	overrideexit	1
@@ -771,7 +774,7 @@ proc ::tkcon::InitTab {w} {
 
     # text console
     set con $w.tab[incr PRIV(uid)]
-    text $con -wrap char -foreground $COLOR(stdin) \
+    text $con -wrap $OPT(wrap) -foreground $COLOR(stdin) \
 	-insertbackground $COLOR(cursor) -borderwidth 1 -highlightthickness 0
     $con mark set output 1.0
     $con mark set limit 1.0
@@ -785,13 +788,22 @@ proc ::tkcon::InitTab {w} {
     } elseif {$::tcl_platform(platform) ne "unix"} {
 	## otherwise make sure the font is monospace
 	set font [$con cget -font]
-	if {![font metrics $font -fixed]} {
+	# This work around fixes the broken 'font metrics -fixed'
+	if {[font measure $font "i"] != [font measure $font "M"]} {
 	    $con configure -font tkconfixed
 	}
+	# if {![font metrics $font -fixed]} {
+	#     $con configure -font tkconfixed
+	# }
     } else {
 	$con configure -font tkconfixed
     }
     set OPT(font) [$con cget -font]
+    catch {
+	# 8.5+ stuff
+	set tabsp [expr {$OPT(tabspace) * [font measure $OPT(font) 0]}]
+	$con configure -tabs [list $tabsp left] -tabstyle wordprocessor
+    }
     bindtags $con [list $con TkConsole TkConsolePost $PRIV(root) all]
 
     # scrollbar
@@ -819,6 +831,11 @@ proc ::tkcon::InitTab {w} {
 
     foreach col {prompt stdout stderr stdin proc} {
 	$con tag configure $col -foreground $COLOR($col)
+    }
+    set lmargin2 [expr {$OPT(lmargin2space) * [font measure $OPT(font) 0]}]
+    
+    foreach col {stdout stderr} {
+	$con tag configure $col -lmargin2 $lmargin2
     }
     $con tag configure var -background $COLOR(var)
     $con tag raise sel
@@ -1130,7 +1147,7 @@ proc ::tkcon::EvalOther { app type args } {
 ## command will be evaluated.
 # ARGS: cmd	- command to add
 ##
-proc ::tkcon::AddSlaveHistory cmd {
+proc ::tkcon::AddSlaveHistory {cmd args} {
     set ev [EvalSlave history nextid]
     incr ev -1
     set code [catch {EvalSlave history event $ev} lastCmd]
@@ -1139,7 +1156,9 @@ proc ::tkcon::AddSlaveHistory cmd {
 	# Save history every time so it's not lost in case of an abnormal termination.
 	# Do not warn in case of an error: we don't want an error message
 	# after each command if the history file is not writable.
-	catch {SaveHistory}
+	if {$args == {}} {
+	    catch {SaveHistory}
+	}
     }
 }
 
@@ -2698,22 +2717,22 @@ proc ::tkcon::MainInit {} {
 	if {$::tkcon::OPT(usehistory)} {
 	    if {[catch {open $::tkcon::PRIV(histfile) w} fid]} {
 		error $fid
-		} else {
-		    set max [::tkcon::EvalSlave history nextid]
-		    set id [expr {$max - $::tkcon::OPT(history)}]
-		    if {$id < 1} { set id 1 }
-		    ## FIX: This puts history in backwards!!
-		    while {($id < $max) && ![catch \
-			    {::tkcon::EvalSlave history event $id} cmd]} {
-			if {$cmd ne ""} {
-			    puts $fid "::tkcon::EvalSlave\
+	    } else {
+		set max [::tkcon::EvalSlave history nextid]
+		set id [expr {$max - $::tkcon::OPT(history)}]
+		if {$id < 1} { set id 1 }
+		## FIX: This puts history in backwards!!
+		while {($id < $max) &&\
+			   ![catch {::tkcon::EvalSlave history event $id} cmd]} {
+		    if {$cmd ne ""} {
+			puts $fid "::tkcon::EvalSlave\
 				    history add [list $cmd]"
-			}
-			incr id
 		    }
-		    close $fid
+		    incr id
 		}
+		close $fid
 	    }
+	}
     }
 
     ## ::tkcon::InterpEval - passes evaluation to another named interpreter
@@ -3703,7 +3722,13 @@ proc tkcon {cmd args} {
 	hid* - with* {
 	    ## 'hide' 'withdraw' - hides the console.
 	    if {[info exists PRIV(root)] && [winfo exists $PRIV(root)]} {
-		wm withdraw $PRIV(root)
+		# If we are debugging we may not be able to recover so
+		# in that case iconify
+		if {[info exists ::IDEBUG(debugging)] && $::IDEBUG(debugging)} {
+		    wm iconify $PRIV(root)
+		} else {
+		    wm withdraw $PRIV(root)
+		}
 	    }
 	}
 	his* {
@@ -4418,10 +4443,21 @@ proc dump {type args} {
 #	values as well.  'level' defaults to the level in which this
 #	method was called.
 #
-# idebug trace ?level?
+# idebug trace ?level? ?start-level? ?flag-level? ?-v |VERBOSE?
 #
-#	Prints out the stack trace from the specified level up to the top
-#	level.  'level' defaults to the current level.
+#	Prints out the stack trace from the 'start-level' up to 'level'.
+#       'flag-level' get a '*' in front. '-v' or 'v' or 'VERBOSE' causes
+#       the "info frame" result to be displayed (in stderr font) prior to
+#       the non-verbose. If all three level parms are missing the current
+#       level detail is displayed. If only one level is present, only info
+#       for that level is displayed. All these levels are absolute levels
+#       as recognized by the 'info level' command. ('info level' data has 
+#       a more restricted range than 'info frame' data. The trace command 
+#       converts the level parms to relative frame numbers based on the 
+#       level it is call from" relative frame = absLevel - curLevel -1".
+#       Because of this, this negative absolute levels are recognized by
+#       this code. The tag for each level displayed is "#A(R):" where
+#       A is the absolute level and R is the relative frame level.
 #
 ##
 proc idebug {opt args} {
@@ -4431,13 +4467,27 @@ proc idebug {opt args} {
 	array set IDEBUG { on 0 id * debugging 0 }
     }
     set level [expr {[info level]-1}]
+    set tkcon [llength [info command tkcon]]
     switch -glob -- $opt {
 	on	{
 	    # id is just arg0 [bug #50]
 	    if {[llength $args]} { set IDEBUG(id) [lindex $args 0] }
+	    
+	    # set up the debug interp here so as to keep history
+	    if {$tkcon && ![interp exists debugger]} {
+		set ::tkcon::PRIV(debugSaveSlave) $::tkcon::OPT(exec)
+		tkcon master interp create debugger
+	    }
 	    return [set IDEBUG(on) 1]
 	}
-	off	{ return [set IDEBUG(on) 0] }
+	off {
+	    # Delete the debugger interp
+	    if {$tkcon} {
+		set ::tkcon::OPT(exec) $::tkcon::PRIV(debugSaveSlave)
+		tkcon master interp delete debugger
+	    }
+	    return [set IDEBUG(on) 0]
+	}
 	id  {
 	    if {![llength $args]} {
 		return $IDEBUG(id)
@@ -4450,26 +4500,41 @@ proc idebug {opt args} {
 		return
 	    }
 	    set IDEBUG(debugging) 1
-	    puts stderr "idebug at level \#$level: [lindex [info level -1] 0]"
-	    set tkcon [llength [info command tkcon]]
+	    if {[catch {[lindex [info level -1] 0]} err]} {
+		set err "eval, uplevel or source from level 0"
+	    }
+	    puts stderr "idebug at level \#$level: $err"
 	    if {$tkcon} {
 		tkcon master eval set ::tkcon::OPT(prompt2) \$::tkcon::OPT(prompt1)
 		tkcon master eval set ::tkcon::OPT(prompt1) \$::tkcon::OPT(debugPrompt)
-		set slave [tkcon set ::tkcon::OPT(exec)]
-		set event [tkcon set ::tkcon::PRIV(event)]
-		tkcon set ::tkcon::OPT(exec) [tkcon master interp create debugger]
-		tkcon set ::tkcon::PRIV(event) 1
+		tkcon set ::tkcon::OPT(exec) debugger
 	    }
 	    set max $level
 	    while 1 {
 		set err {}
 		if {$tkcon} {
-		    # tkcon's overload of gets is advanced enough to not need
-		    # this, but we get a little better control this way.
 		    tkcon evalSlave set level $level
 		    tkcon prompt
+		    # We need to override any grab here. We release all
+		    # grabs so our windows will still respond.
+		    if {[set cuGrab [grab current]] != {}} {
+			set cuGrabStat [grab status $cuGrab]
+		      grab release $cuGrab
+		    }
+		    # tkcon's overload of gets is advanced enough to not need
+		    # this, but we get a little better control this way.
+		    set saveEvent $tkcon::PRIV(event)
+		    tkcon set ::tkcon::PRIV(event) [tkcon::EvalSlave history nextid]
 		    set line [tkcon getcommand]
+		    
+		    # set back origional grab if one
+		    if {$cuGrab != {}} {
+		      grab {*}[expr {$cuGrabStat == "global" ? "-global" : ""}]\
+				$cuGrab
+		    }
 		    tkcon console mark set output end
+		    ::tkcon::AddSlaveHistory $line "nosave"
+		    set tkcon::PRIV(event) $saveEvent
 		} else {
 		    puts -nonewline stderr "(level \#$level) debug > "
 		    gets stdin line
@@ -4479,8 +4544,9 @@ proc idebug {opt args} {
 		    }
 		}
 		if {[string match {} $line]} continue
-		set key [regexp -inline {\S+} $line]
-		if {![regexp {^\s*\S+\s+([#-]?[0-9]+)} $line -> lvl]} {
+	        set key [regexp -inline {\S+} $line]
+	        #\x23 is hex for # (the # fools emacs)
+		if {![regexp {^\s*\S+\s+([\x23-]?[0-9]+)} $line -> lvl]} {
 		    set lvl \#$level
 		}
 		set res {}; set c 0
@@ -4488,26 +4554,28 @@ proc idebug {opt args} {
 		    + {
 			## Allow for jumping multiple levels
 			if {$level < $max} {
-			    idebug trace [incr level] $level 0 VERBOSE
+			    idebug trace [incr level] $level $level
 			}
 		    }
 		    - {
 			## Allow for jumping multiple levels
-			if {$level > 1} {
-			    idebug trace [incr level -1] $level 0 VERBOSE
+			if {$level > 0} {
+			    idebug trace [incr level -1] $level $level
 			}
 		    }
-		    . { set c [catch {idebug trace $level $level 0 VERBOSE} res] }
-		    v { set c [catch {idebug show vars $lvl } res] }
-		    V { set c [catch {idebug show vars $lvl VERBOSE} res] }
-		    l { set c [catch {idebug show locals $lvl } res] }
-		    L { set c [catch {idebug show locals $lvl VERBOSE} res] }
-		    g { set c [catch {idebug show globals $lvl } res] }
-		    G { set c [catch {idebug show globals $lvl VERBOSE} res] }
-		    t { set c [catch {idebug trace 1 $max $level } res] }
-		    T { set c [catch {idebug trace 1 $max $level VERBOSE} res]}
-		    b { set c [catch {idebug body $lvl} res] }
-		    o { set res [set IDEBUG(on) [expr {!$IDEBUG(on)}]] }
+		    . { set c [catch {idebug trace $level $level 0 VERBOSE} res]}
+		    v { set c [catch {idebug show vars $lvl } res]}
+		    V { set c [catch {idebug show vars $lvl VERBOSE} res]}
+		    l { set c [catch {idebug show locals $lvl } res]}
+		    L { set c [catch {idebug show locals $lvl VERBOSE} res]}
+		    g { set c [catch {idebug show globals $lvl } res]}
+		    G { set c [catch {idebug show globals $lvl VERBOSE} res]}
+		    t { set c [catch {idebug trace 1 $max $level } res]}
+		    T { set c [catch {idebug trace -100 $max $level } res]}
+		    t+ { set c [catch {idebug trace 1 $max $level v} res]}
+		    T+ { set c [catch {idebug trace -100 $max $level v} res]}
+		    b { set c [catch {idebug body $lvl} res]}
+		    o { set res [set IDEBUG(on) [expr {!$IDEBUG(on)}]]}
 		    h - ?	{
 			puts stderr "    +		Move down in call stack
     -		Move up in call stack
@@ -4519,69 +4587,128 @@ proc idebug {opt args} {
     L		Show names of local (transient) variables with values
     g		Show names of declared global variables
     G		Show names of declared global variables with values
-    t		Show a stack trace
-    T		Show a verbose stack trace
-
+    t		Show a stack trace of only 'info level' levels
+    t+		Show a verbose stack trace of only 'info level' levels
+    T		Show a stack trace (all frame levels)
+    T+		Show a verbose stack trace (all frame levels)
     b		Show body of current proc
     o		Toggle on/off any further debugging
-    c,q		Continue regular execution (Quit debugger)
+    c,q	?flag?	Continue regular execution (Quit debugger) 'flag' is idebug break result
     h,?		Print this help
     default	Evaluate line at current level (\#$level)"
 		    }
 		    c - q break
 		    default { set c [catch {uplevel \#$level $line} res] }
 		}
-		if {$tkcon} {
-		    tkcon set ::tkcon::PRIV(event) \
-			    [tkcon evalSlave eval history add [list $line]\
-			    \; history nextid]
-		}
 		if {$c} {
 		    puts stderr $res
 		} elseif {[string compare {} $res]} {
 		    puts $res
 		}
-	    }
+	    } ; # end of command while 1
 	    set IDEBUG(debugging) 0
 	    if {$tkcon} {
-		tkcon master interp delete debugger
 		tkcon master eval set ::tkcon::OPT(prompt1) \$::tkcon::OPT(prompt2)
-		tkcon set ::tkcon::OPT(exec) $slave
-		tkcon set ::tkcon::PRIV(event) $event
+		set ::tkcon::OPT(exec)   $::tkcon::PRIV(debugSaveSlave)
 		tkcon prompt
 	    }
+	  return [lindex $line 1]
 	}
 	bo* {
-	    if {[regexp {^([#-]?[0-9]+)} $args level]} {
+            #\x23 is hex for # (the # fools emacs)
+	    if {[regexp {^([\x23-]?[0-9]+)} $args level]} {
 		return [uplevel $level {dump c -no [lindex [info level 0] 0]}]
 	    }
 	}
 	t* {
-	    if {[llength $args]<2} return
 	    set min [set max [set lvl $level]]
-	    set exp {^#?([0-9]+)? ?#?([0-9]+) ?#?([0-9]+)? ?(VERBOSE)?}
-	    if {![regexp $exp $args junk min max lvl verbose]} return
-	    for {set i $max} {
-		$i>=$min && ![catch {uplevel \#$i info level 0} info]
-	    } {incr i -1} {
-		if {$i==$lvl} {
-		    puts -nonewline stderr "* \#$i:\t"
-		} else {
-		    puts -nonewline stderr "  \#$i:\t"
+	    set verbose {}
+	    set exp {^#?(-?[0-9]+)? ?#?([0-9]+) ?#?([0-9]+)? ?(-?v|VERBOSE)?}
+	    if {[llength $args] != 0} {
+		if {![regexp $exp $args junk min max lvl verbose]} return
+	    }
+	    # "min"   is the lowest level we are to display
+	    # "max"   is the highest
+	    # "lvl"   is the level we are to 'star' (*) (the level v and l will show)
+	    # "level" is the current level (usuall 1+ "break" level)
+		
+	    # Issues, we have ISSUES
+	    # It seems that the 'info frame' command gives a lot more info than
+	    # 'info level', at least if queried with relative levels. It is
+	    # also the case that it drills down (up?) to levels that 'info level'
+	    # and 'uplevel' can not address.
+
+	    # We aline to the current level (level) and drill down from there
+	    # displaying only the requested info.
+
+	    # 'frameLevel' is the relative frameLevel and starts at -1.
+	    # The 'frameLevel' goes down as we go to prior
+	    # levels, as does the relative level. 'i' below being the level
+	    # we are examining relates (if at 'bpl') to relative
+	    # (rl) = 'i' - 'level' -1
+	    # As we go down the stack, we will only adjust the displayed
+	    # level if the 'relative' frame level is present and has changed.
+	    # This means that several frame levels may have the same 'level'.
+	    set pre "\t"
+	    set frame 0
+	    set frameLastlevel {}
+	    set i $level
+	    incr i
+	    while {$i>=$min} {
+
+		incr frame -1
+		array set frameAry {cmd {} proc {} line {} file {} level ""}
+		if {[catch {info frame $frame} finfo]} {break}
+		array set frameAry $finfo
+		
+		if {$frameAry(level) != {} &&\
+			$frameLastlevel != $frameAry(level) &&\
+			$i > 0} {
+		    incr i -1
 		}
-		set name [lindex $info 0]
-		if {[string compare VERBOSE $verbose] || \
-			![llength [::info procs $name]]} {
-		    puts $info
+		set frameLastlevel $frameAry(level)
+		
+		set name [lindex $frameAry(proc) 0]
+
+		set display [expr {$i <= $max}]
+		if {$display} {
+		    if {$i eq $lvl} {
+			puts -nonewline stderr "* \#${i}($frame):"
+		    } else {
+			puts -nonewline stderr "  \#${i}($frame):"
+		    }
+		}
+		
+		if {$verbose ne {} && $display} {
+		    puts stderr "$pre[regsub -all {\n *} [array get frameAry] \n\t\t ]"
+		}
+		if {$frameAry(file) ne {}} {
+		    set sorLine [file tail $frameAry(file)]-$frameAry(line)
 		} else {
-		    puts "proc $name {[info args $name]} { ... }"
-		    set idx 0
-		    foreach arg [info args $name] {
-			if {[string match args $arg]} {
-			    puts "\t$arg = [lrange $info [incr idx] end]"
-			    break
-			} else {
-			    puts "\t$arg = [lindex $info [incr idx]]"
+		    if {$frameAry(proc) eq {}} {
+			set sorLine "eval"
+		    } else {
+			set sorLine "eval -> proc $frameAry(proc)"
+		    }
+		    if {[info exists ::auto_index($frameAry(proc))]} {
+			append sorLine " -> [file tail\
+                            [lindex $::auto_index($frameAry(proc)) end]]"
+		    }
+		}
+		set cmd [regsub -all {\n *} $frameAry(cmd) \n\t\t ]
+		if {$display} {
+		    if {[string length  $cmd] > 120} {
+			puts "$pre[string range $cmd 0 120]... @ $sorLine"
+		    } else {
+			puts "${pre}$cmd @ $sorLine"
+		    }
+		}
+		if {([string match {* $*} $frameAry(cmd)] ||\
+			 [string match {* \[*} $frameAry(cmd)])} {
+		    # level and frame are two different beasts
+		    catch {
+			if {$frameAry(level) != {} && $display} {
+			    puts "$pre[info level [expr {$i+1}]]"
 			}
 		    }
 		}
@@ -4590,7 +4717,8 @@ proc idebug {opt args} {
 	s* {
 	    #var, local, global
 	    set level \#$level
-	    if {![regexp {^([vgl][^ ]*) ?([#-]?[0-9]+)? ?(VERBOSE)?} \
+            #\x23 is hex for # (the # fools emacs)
+	    if {![regexp {^([vgl][^ ]*) ?([\x23-]?[0-9]+)? ?(-?v|VERBOSE)?} \
 		    $args junk type level verbose]} return
 	    switch -glob -- $type {
 		v* { set vars [uplevel $level {lsort [info vars]}] }
@@ -4598,7 +4726,7 @@ proc idebug {opt args} {
 		g* { set vars [tkcon_lremove [uplevel $level {info vars}] \
 			[uplevel $level {info locals}]] }
 	    }
-	    if {[string match VERBOSE $verbose]} {
+	    if {$verbose != {}} {
 		return [uplevel $level dump var -nocomplain $vars]
 	    } else {
 		return $vars

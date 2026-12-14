@@ -1,3 +1,19 @@
+2026-12-14  Tom Turkey  <tom@gandk.site>
+
+	* Rewrite of idebug:
+	  1.) Create and delete slave interp in idebug on/off so 
+	      history is preserved for the whole debugg session.
+          2.) Defeat grab so we can do I/O in the console window.
+          3.) Rewrite idebug trace to integrate "info frame" information
+              in the result.
+
+         * Define "OPT(lmargin2space)" and "OPT(wrap)" with defaults
+	      of "8" and "word". Use "OPT(wrap)" in main window, and
+	      "OPT(lmargin2space)" in stdout and stderr tags.
+
+	 * Put in a work around for the failure of "font metrics" to
+	      return true on some fixed fonts on wayland displays.
+
 2016-09-14  Jeff Hobbs  <jeffh@ActiveState.com>
 
 	* tkcon.tcl: Use -underline clearly to disambiguate from new 8.6.6
@@ -605,3 +621,4 @@
 	* tkcon.tcl: updated v0.52 to v0.63 version, tagged tkcon-0-63
 
 	* ChangeLog: added a ChangeLog
+
